@@ -40,7 +40,36 @@ def _event_key_for_host(host: str, recipe: Recipe) -> str:
         if "stop" in recipe.events:
             return "Stop"
         return "PreToolUse"
+    if host == "copilot":
+        if "post_edit" in recipe.events:
+            return "postToolUse"
+        if "stop" in recipe.events:
+            return "agentStop"
+        if "session_start" in recipe.events:
+            return "sessionStart"
+        if "session_end" in recipe.events:
+            return "sessionEnd"
+        return "preToolUse"
     return HOST_CONFIG_PATHS.get(host, (".claude/settings.json", "PreToolUse"))[1]
+
+
+def _copilot_config_path(project_dir: Path, scope: str = "project", home_dir: Path | None = None) -> Path:
+    if scope == "user":
+        copilot_home = os.environ.get("COPILOT_HOME")
+        base = Path(copilot_home).expanduser() if copilot_home else (home_dir or Path.home()) / ".copilot"
+        return base / "hooks" / "secfoo.json"
+    return project_dir / ".github" / "hooks" / "secfoo.json"
+
+
+def _claude_already_covers_recipe(project_dir: Path, recipe_id: str) -> bool:
+    claude_cfg = project_dir / ".claude" / "settings.json"
+    if not claude_cfg.is_file():
+        return False
+    try:
+        raw = claude_cfg.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return f"secfoo hook {recipe_id}" in raw
 
 
 def _hook_command(recipe_id: str, host: str) -> str:
@@ -69,6 +98,8 @@ def enable_recipe(
     *,
     host: str = "claude",
     project_dir: Path = Path("."),
+    scope: str = "project",
+    home_dir: Path | None = None,
     dry_run: bool = False,
     user_recipes_dir: Path | None = None,
 ) -> AutomationChange:
@@ -79,8 +110,13 @@ def enable_recipe(
         raise ValueError(f"Unsupported host {host!r}")
 
     recipe = recipes[recipe_id]
-    rel_path, _ = HOST_CONFIG_PATHS[host]
-    cfg_path = project_dir / rel_path
+    if host == "copilot":
+        cfg_path = _copilot_config_path(project_dir, scope=scope, home_dir=home_dir)
+        if scope == "project" and _claude_already_covers_recipe(project_dir, recipe_id):
+            return AutomationChange(recipe_id, host, cfg_path, False, dry_run, "covered_by_claude")
+    else:
+        rel_path, _ = HOST_CONFIG_PATHS[host]
+        cfg_path = project_dir / rel_path
     data = _read_json(cfg_path)
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
@@ -100,6 +136,7 @@ def enable_recipe(
         isinstance(e, dict)
         and (
             e.get("command") == cmd
+            or e.get("secfoo_recipe") == recipe_id
             or any(isinstance(h, dict) and h.get("command") == cmd for h in e.get("hooks", []))
         )
         for e in entries
@@ -107,7 +144,18 @@ def enable_recipe(
     if already_present:
         return AutomationChange(recipe_id, host, cfg_path, False, dry_run, "unchanged")
 
-    if host in ("claude", "droid"):
+    if host == "copilot":
+        data.setdefault("version", 1)
+        entries.append(
+            {
+                "type": "command",
+                "exec": "secfoo",
+                "args": ["hook", recipe_id, "--host", "copilot"],
+                "timeoutSec": timeout_s,
+                "secfoo_recipe": recipe_id,
+            }
+        )
+    elif host in ("claude", "droid"):
         entries.append(
             {
                 "matcher": "Bash" if "pre_shell" in recipe.events else "Write|Edit",
