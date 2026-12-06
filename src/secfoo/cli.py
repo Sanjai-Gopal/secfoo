@@ -2886,6 +2886,7 @@ def sensor_conformance(
 def hook_cmd(
     recipe: Annotated[str, typer.Argument(help="Automation recipe id (e.g. commit-guard).")],
     host: Annotated[str, typer.Option("--host", help="Host AI tool name (claude, cursor, copilot, gemini, ...).")] = "claude",
+    agent: Annotated[str | None, typer.Option("--agent", "-a", help="Override agent adapter (defaults to recipe or config default).")] = None,
 ) -> None:
     """Single tested hook entrypoint for AI coding tools (#242)."""
     import sys
@@ -2893,7 +2894,9 @@ def hook_cmd(
     from secfoo.automations.engine import execute_hook
 
     stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ""
-    stdout_text, exit_code, warning = execute_hook(recipe, declared_host=host, stdin_text=stdin_text)
+    stdout_text, exit_code, warning = execute_hook(
+        recipe, declared_host=host, stdin_text=stdin_text, agent_override=agent
+    )
     if warning:
         err_console.print(f"[yellow]Warning:[/] {warning}")
     if stdout_text:
